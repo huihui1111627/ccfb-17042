@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>多级交换网络哈希极化模拟器</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>多级交换网络转发模拟与哈希极化诊断</h1>
+      <p class="subtitle">五元组 / 种子 / 字段 / ECMP 数量可配置 · 逐跳真实转发 · 负载预测对比 · 小片段乱序统计</p>
+    </div>
+    <div class="top-actions">
+      <button id="btn-run" class="primary">运行模拟</button>
+      <button id="btn-evaluate">诊断 + 改法评估</button>
+      <button id="btn-recommend" class="accent">推荐哈希配置</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <section class="card">
+        <h2>故障/流量场景</h2>
+        <div class="preset-grid">
+          <button data-scenario="polarization">复现极化</button>
+          <button data-scenario="elephants">少数大流</button>
+          <button data-scenario="asymmetry">拓扑不对称</button>
+          <button data-scenario="concentrated">目的集中</button>
+          <button data-scenario="balanced">均衡小规模</button>
+        </div>
+        <p id="scenario-note" class="hint"></p>
+      </section>
+
+      <section class="card">
+        <h2>拓扑</h2>
+        <label>规模预设
+          <select id="topo-preset">
+            <option value="demo">demo：12 台交换机</option>
+            <option value="small">small：36 台</option>
+            <option value="medium" selected>medium：68 台</option>
+            <option value="large">large：150 台</option>
+            <option value="xlarge">xlarge：304 台</option>
+          </select>
+        </label>
+        <div class="two-col">
+          <label>随机种子 <input id="topo-seed" type="number" value="42" /></label>
+          <label>不对称度
+            <select id="topo-asymmetry">
+              <option value="0" selected>对称</option>
+              <option value="0.15">轻微</option>
+              <option value="0.35">明显</option>
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>流量画像</h2>
+        <label>画像
+          <select id="traffic-profile">
+            <option value="many_small">大量小流</option>
+            <option value="elephant_mice" selected>少数大流 + 大量小流</option>
+            <option value="concentrated_dests">集中在少数目的地址</option>
+            <option value="mixed">混合</option>
+          </select>
+        </label>
+        <div class="two-col">
+          <label>流数量 <input id="flow-count" type="number" value="3000" min="100" max="20000" step="100" /></label>
+          <label>流量种子 <input id="traffic-seed" type="number" value="7" /></label>
+        </div>
+        <label>统计窗口 (ms) <input id="window-ms" type="number" value="34" min="1" step="1" /></label>
+      </section>
+
+      <section class="card">
+        <h2>交换机哈希基线</h2>
+        <label>哈希函数
+          <select id="hash-algorithm">
+            <option value="crc32" selected>CRC32 + ECMP 桶混合</option>
+            <option value="fnv1a32">FNV-1a 32</option>
+            <option value="fnv1a64">FNV-1a 64</option>
+            <option value="sha256_64">SHA-256 截断 64 bit</option>
+          </select>
+        </label>
+        <fieldset class="fields-box">
+          <legend>参与字段</legend>
+          <label><input type="checkbox" value="src_ip" checked /> 源 IP</label>
+          <label><input type="checkbox" value="dst_ip" checked /> 目的 IP</label>
+          <label><input type="checkbox" value="src_port" checked /> 源端口</label>
+          <label><input type="checkbox" value="dst_port" checked /> 目的端口</label>
+          <label><input type="checkbox" value="protocol" checked /> 协议号</label>
+        </fieldset>
+        <label>种子模式
+          <select id="seed-mode">
+            <option value="same" selected>所有交换机相同（复现怀疑）</option>
+            <option value="level">每一级不同</option>
+            <option value="node">每台交换机不同</option>
+          </select>
+        </label>
+        <div class="two-col">
+          <label>基础种子 <input id="hash-seed" type="number" value="9" /></label>
+          <label>ECMP 数量 <input id="ecmp-paths" type="number" value="4" min="0" max="32" /></label>
+        </div>
+        <p class="hint">ECMP=0 表示使用拓扑计算出的全部等价最短路径；填 4 表示每台最多使用前 4 个成员。</p>
+        <p id="override-count" class="hint"></p>
+        <button id="btn-clear-overrides" class="small ghost">清除逐交换机覆盖/推荐</button>
+      </section>
+
+      <section class="card">
+        <h2>调度策略</h2>
+        <label>转发模式
+          <select id="strategy-mode">
+            <option value="flow_hash" selected>按流哈希（固定路径）</option>
+            <option value="elephant_aware">大流识别后单独调度</option>
+            <option value="chunk_spray">小片段哈希切换路径</option>
+          </select>
+        </label>
+        <div class="two-col">
+          <label>大流阈值 (MB) <input id="elephant-threshold" type="number" value="5" min="0.1" step="0.5" /></label>
+          <label>片段大小 (KiB) <input id="chunk-kib" type="number" value="16" min="1" step="1" /></label>
+        </div>
+      </section>
+    </aside>
+
+    <section class="content">
+      <div id="status" class="status hidden"></div>
+
+      <section id="diagnosis-banner" class="banner hidden"></section>
+
+      <nav class="tabs">
+        <button class="tab active" data-tab="topology">拓扑与交换机详情</button>
+        <button class="tab" data-tab="links">链路负载 / 预测</button>
+        <button class="tab" data-tab="polarization">极化分析</button>
+        <button class="tab" data-tab="evaluation">改法评估 / 乱序</button>
+        <button class="tab" data-tab="recommend">推荐配置</button>
+      </nav>
+
+      <section id="tab-topology" class="tab-panel active">
+        <div class="kpi-row" id="kpi-row"></div>
+        <div class="topology-layout">
+          <div class="card topology-card">
+            <div class="legend">
+              <span>链路利用率：</span>
+              <i class="load l0"></i>&lt;20%
+              <i class="load l1"></i>20-40%
+              <i class="load l2"></i>40-60%
+              <i class="load l3"></i>60-80%
+              <i class="load l4"></i>≥80%
+              <label class="inline-check"><input id="relative-color" type="checkbox" /> 相对热度着色</label>
+            </div>
+            <div id="topology-container" class="svg-wrap">
+              <p class="empty">选择场景后点击“运行模拟”。</p>
+            </div>
+          </div>
+          <aside id="node-detail" class="card node-detail">
+            <h2>交换机详情</h2>
+            <p class="empty">点击拓扑中的交换机，查看每个出口的负载及其来自哪个上游出口。</p>
+          </aside>
+        </div>
+      </section>
+
+      <section id="tab-links" class="tab-panel">
+        <div class="grid-two">
+          <div class="card">
+            <h2>实际 vs 理想 ECMP 预测分布</h2>
+            <div id="load-histogram"></div>
+            <p id="prediction-metrics" class="hint"></p>
+          </div>
+          <div class="card">
+            <h2>最忙链路</h2>
+            <div class="table-wrap">
+              <table id="hot-links-table">
+                <thead><tr><th>链路</th><th>利用率</th><th>预测</th><th>CV/z</th><th>Top 流</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-polarization" class="tab-panel">
+        <div id="polarization-summary"></div>
+        <div class="grid-two">
+          <div class="card">
+            <h2>相邻交换级 / 交换机对</h2>
+            <div class="table-wrap tall">
+              <table id="pair-table">
+                <thead><tr><th>交换机对</th><th>级</th><th>极化分</th><th>组内有效出口</th><th>总出口数</th><th>同索引率</th><th>相同配置</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card">
+            <h2>相关性明细</h2>
+            <div id="pair-detail"><p class="empty">点击左侧一行，查看同一上游出口到下一级的出口分布。</p></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-evaluation" class="tab-panel">
+        <div class="card">
+          <h2>改法真跑结果</h2>
+          <p class="hint">每次改法都用同一张拓扑和同一批五元组/流大小重新逐跳转发；预测列为理想 ECMP DAG 分流。</p>
+          <div class="table-wrap tall">
+            <table id="variant-table">
+              <thead>
+                <tr>
+                  <th>方案</th><th>CV</th><th>Gini</th><th>P95 利用率</th><th>最大</th>
+                  <th>预测相关</th><th>极化分</th><th>乱序报文</th><th>乱序率</th><th>操作</th>
+                </tr>
+              </thead>
+              <tbody><tr><td colspan="10" class="empty">点击右上角“诊断 + 改法评估”。</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="grid-two">
+          <div class="card">
+            <h2>方案负载直方图</h2>
+            <div id="variant-histogram"><p class="empty">点击方案行查看。</p></div>
+          </div>
+          <div class="card">
+            <h2>乱序说明</h2>
+            <div id="variant-reorder" class="hint"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-recommend" class="tab-panel">
+        <div id="recommend-summary"></div>
+        <div class="card">
+          <h2>候选哈希配置实测排名</h2>
+          <div class="table-wrap">
+            <table id="candidate-table">
+              <thead><tr><th>算法</th><th>字段</th><th>综合分</th><th>CV</th><th>最大利用率</th><th>极化分</th><th>预测相关</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <h2>每台交换机推荐配置</h2>
+          <div class="row-actions">
+            <button id="btn-apply-recommend" class="primary" disabled>应用推荐并重新绘图</button>
+            <button id="btn-download-recommend" disabled>下载 JSON</button>
+            <input id="switch-filter" placeholder="筛选交换机名/ID，如 AGG-01 或 12" />
+          </div>
+          <div class="table-wrap tall">
+            <table id="switch-config-table">
+              <thead><tr><th>ID</th><th>名称</th><th>级</th><th>算法</th><th>字段</th><th>种子</th><th>ECMP 数</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
